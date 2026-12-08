@@ -1,4 +1,5 @@
 #include <Geode/Geode.hpp>
+#include <Geode/utils/cocos.hpp>
 #include <Geode/modify/LevelBrowserLayer.hpp>
 #include <Geode/modify/MoreSearchLayer.hpp>
 #include <Geode/modify/LevelSearchLayer.hpp>
@@ -670,9 +671,8 @@ class $modify(BetterBrowser, LevelBrowserLayer) {
         if (visible.data()) for (unsigned i = 0; i < visible->count(); ++i)
             add(typeinfo_cast<GJGameLevel*>(visible->objectAtIndex(i)), true);
         if (auto dict = GameLevelManager::sharedState()->m_dailyLevels) {
-            CCDictElement* entry = nullptr;
-            CCDICT_FOREACH(dict, entry) {
-                add(typeinfo_cast<GJGameLevel*>(entry->getObject()), false);
+            for (auto [key, value] : dict->asExt<>()) {
+                add(typeinfo_cast<GJGameLevel*>(value), false);
             }
         }
         std::stable_sort(found.begin(), found.end(), [](GJGameLevel* a, GJGameLevel* b) {
