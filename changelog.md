@@ -1,3 +1,13 @@
+# v0.4.0
+
+- Rebuilt around the original v0.1.0 page-by-page filtering approach.
+- Kept only the native-style 0% and Not Downloaded checkboxes in Advanced Options; both checked means both conditions must match.
+- Removed all replay-search features, result-screen filter buttons, automatic pagination, page filling, extra network requests, retry loops and custom loading messages.
+- Each vanilla results page is filtered separately, in its original order. Pages may be sparse or empty; use the normal arrows to navigate.
+- The native Clear Filters action clears both added options.
+- Retained mod ID, name, developer, logo and Discord link.
+- No intentional modification of level data, stats, progress or downloads.
+
 # v0.3.0
 
 - Moved 0% and Not Downloaded into Advanced Options as two independent native checkboxes; removed the green cycling button. Both checked means both conditions must match. Clear Filters resets both. The old OR mode resets to no filter.

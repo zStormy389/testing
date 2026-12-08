@@ -5,9 +5,9 @@
   },
   "id": "freshlevels.searchfilters",
   "name": "Better Filters",
-  "version": "v0.3.0",
+  "version": "v0.4.0",
   "developer": "zStormy389",
-  "description": "Find fresh levels and search Daily, Weekly and Event replays. This mod IS vibecoded!",
+  "description": "Filter online levels by 0% progress or Not Downloaded in Advanced Options. This mod IS vibecoded!",
   "links": {
     "community": "https://discord.gg/zMXPdYVke9"
   }

@@ -1,17 +1,24 @@
-# Better Filters v0.3.0
+# Better Filters v0.4.0 (simplified reset)
 
-Experimental Windows x64 mod for Geometry Dash 2.2091 and Geode 6.0.0+. By zStormy389. This mod IS vibecoded!
+Windows x64, Geometry Dash 2.2091, Geode 6.0.0. Developer: zStormy389. Mod ID: `freshlevels.searchfilters` (unchanged).
 
-## Update
+## Update an existing repository
 
-At the repository root replace `mod.json`, `CMakeLists.txt`, `README.md`, `changelog.md`, `about.md`. Inside `src` replace `main.cpp`, `filter.hpp`, `paging.hpp`. Inside `tests` optionally replace `filter_test.cpp`. Keep your current workflow. Commit and download the successful Actions artifact for the final commit. Close GD, replace the existing `.geode` file in `geode/mods`, and restart.
+1. Upload and commit `mod.json`, `CMakeLists.txt`, `README.md`, `about.md`, and `changelog.md` in the repository root.
+2. In the existing `src` directory, upload and commit `main.cpp` and `filter.hpp`. The older `paging.hpp` is no longer used; delete it if you want to clean up the repository. The CMake target explicitly compiles only `src/main.cpp`.
+3. Optional: replace `tests/filter_test.cpp` inside `tests`. Keep your existing working GitHub Actions workflow and logo.
+4. Open the successful build for the final source commit, download the artifact, extract the `.geode`, close GD and replace the old package in `geode/mods`.
 
-## Use
+## Behavior
 
-- Online search: open Advanced Options and tick 0%, Not Downloaded, or both. Both means AND. Neither means normal GD results. 0% excludes recorded normal/practice or platformer progress and known completions; Not Downloaded checks GD's download record and available saved data. Clear Filters clears the mod's selections. Other native filters are retained. A batch checks up to six online source pages, one request at a time, one second apart. Next continues an incomplete batch. No automatic retry loops.
-- Replay search: use the square search button in Daily, Weekly or Event. Enter a name, ID or replay number. Local archives search the game's saved timed-level dictionary plus visible entries without loading each page; results may differ from the native subfilter and do not include unsaved archive entries. Server-backed archives use the original archive search object, check up to 12 source pages per batch and display matches after the batch. Next continues a sparse search. Clear returns to the stock list.
-- This is a read-only browsing utility except for its own filter preference. It uses GD's native search cache. It does not intentionally change levels, progress, stats, account data or unlocks.
+- 0% requires no recorded progress (including practice and completed online levels).
+- Not Downloaded checks GD's current local download records and available level data, not a lifetime history.
+- Both checked requires both conditions. Neither checked is vanilla. Native Clear Filters resets the selection.
+- Each page is filtered in original order, without changing other pages or the source array. Gaps and empty pages are expected. The mod never initiates additional page loads or changes the normal page controls.
+- No replay features or results-screen buttons remain. Only the filter preference is written by this mod.
 
 ## Validation
 
-Standalone tests: `g++ -std=c++23 tests/filter_test.cpp -o filter-test && ./filter-test`. The Windows build and in-game placement, native toggle callback behavior, local archive completeness, callback handling and other mod interactions still need validation.
+`g++ -std=c++23 tests/filter_test.cpp -o filter-test && ./filter-test`
+
+Standalone predicate tests and page separation examples are included. The complete Geode build and in-game behavior still need verification. Check native checkbox layout and toggling, clear filters, sparse/empty pages and normal arrow availability. The game itself may still load a page normally when navigating.
