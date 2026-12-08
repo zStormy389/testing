@@ -1,0 +1,9 @@
+{
+  "geode": "6.0.0",
+  "gd": { "win": "2.2091" },
+  "id": "freshlevels.searchfilters",
+  "name": "Fresh Levels",
+  "version": "v0.1.0",
+  "developer": "FreshLevels",
+  "description": "Find levels with no recorded progress or no locally downloaded level data."
+}
