@@ -186,7 +186,7 @@ class $modify(BetterBrowser, LevelBrowserLayer) {
             base->setScale(.72f);
             auto glass = CCDrawNode::create();
             ccColor4F white{1.f, 1.f, 1.f, 1.f};
-            glass->drawCircle({0.f, 0.f}, 8.f, 0.f, 28, false, 1.f, 1.f, white);
+            glass->drawCircle({0.f, 0.f}, 8.f, ccColor4F{0.f, 0.f, 0.f, 0.f}, 1.8f, white, 28);
             glass->drawSegment({5.f, -5.f}, {11.f, -11.f}, 2.f, white);
             glass->setPosition({base->getContentSize().width / 2.f - 2.f, base->getContentSize().height / 2.f + 1.f});
             base->addChild(glass, 5);
