@@ -10,6 +10,8 @@
 namespace fresh {
     inline constexpr int pageSize = 10;
     inline constexpr int batchLimit = 6;
+    inline constexpr int replayBatchLimit = 12;
+    constexpr int timedCategory(int id) { return id <= 0 ? -1 : (id <= 100000 ? 0 : (id <= 200000 ? 1 : 2)); }
     inline int parseTotal(std::string_view info) {
         if (info.empty()) return 0;
         int total = 0;
@@ -50,7 +52,7 @@ namespace fresh {
         std::size_t end() const { return start() + pageSize; }
         bool full(std::size_t count) const { return count >= end(); }
         bool hasNext(std::size_t count) const { return count > end() || !exhausted; }
-        bool shouldScan(std::size_t count) const { return !exhausted && !full(count) && batch < batchLimit; }
+        bool shouldScan(std::size_t count, int limit = batchLimit) const { return !exhausted && !full(count) && batch < limit; }
         bool accept(int id, int timelyID = 0) {
             return seen.insert(std::to_string(id) + ":" + std::to_string(timelyID)).second;
         }

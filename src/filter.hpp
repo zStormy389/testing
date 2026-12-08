@@ -9,6 +9,16 @@ namespace fresh {
     constexpr Mode fromInt(int n) {
         return n >= 0 && n <= 4 ? static_cast<Mode>(n) : Mode::All;
     }
+    // The old OR mode has no two-checkbox equivalent. Migrate it to All.
+    constexpr Mode checkboxMode(int stored) {
+        auto mode = fromInt(stored);
+        return mode == Mode::Either ? Mode::All : mode;
+    }
+    constexpr bool zeroChecked(Mode mode) { return mode == Mode::ZeroProgress || mode == Mode::Both; }
+    constexpr bool downloadChecked(Mode mode) { return mode == Mode::NotDownloaded || mode == Mode::Both; }
+    constexpr Mode fromChecks(bool zero, bool download) {
+        return zero ? (download ? Mode::Both : Mode::ZeroProgress) : (download ? Mode::NotDownloaded : Mode::All);
+    }
     constexpr const char* label(Mode mode) {
         switch (mode) {
             case Mode::ZeroProgress: return "0% Progress";

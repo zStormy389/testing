@@ -1,5 +1,9 @@
 #include <Geode/Geode.hpp>
 #include <Geode/modify/LevelBrowserLayer.hpp>
+#include <Geode/modify/MoreSearchLayer.hpp>
+#include <Geode/modify/LevelSearchLayer.hpp>
+#include <Geode/binding/CCMenuItemToggler.hpp>
+#include <Geode/binding/GameStatsManager.hpp>
 #include <Geode/binding/GameLevelManager.hpp>
 #include <Geode/binding/GJGameLevel.hpp>
 #include <Geode/binding/GJSearchObject.hpp>
@@ -67,6 +71,99 @@ namespace {
 }
 
 namespace {
+    fresh::Mode readMode() {
+        return fresh::checkboxMode(Mod::get()->getSavedValue<int>("filter-mode", 0));
+    }
+    void saveMode(fresh::Mode mode) {
+        Mod::get()->setSavedValue("filter-mode", static_cast<int>(mode));
+    }
+    int replayCategory(SearchType type) {
+        switch (type) {
+            case SearchType::DailySafe: case SearchType::DailyVault: return 0;
+            case SearchType::WeeklySafe: case SearchType::WeeklyVault: return 1;
+            case SearchType::EventSafe: case SearchType::EventVault: return 2;
+            default: return -1;
+        }
+    }
+    int replayID(GJGameLevel* level) {
+        int daily = level->m_dailyID.value();
+        // Local saved entries have the full timed ID; the server's recall
+        // ID may have a different representation. Prefer the full ID here.
+        return daily > 0 ? daily : level->m_recallDailyID;
+    }
+
+    // Use a native rounded-button background with an exactly square footprint.
+    // Keep the icon separate so resizing the background cannot stretch the glass.
+    CCNode* makeReplayIcon() {
+        constexpr float side = 34.f;
+        auto wrapper = CCNode::create();
+        wrapper->setContentSize({side, side});
+        wrapper->setAnchorPoint({.5f, .5f});
+        auto base = ButtonSprite::create("", 32, true, "bigFont.fnt", "GJ_button_02.png", 32.f, .65f);
+        auto bs = base->getContentSize();
+        if (bs.width > 0.f && bs.height > 0.f) {
+            base->setScaleX(side / bs.width);
+            base->setScaleY(side / bs.height);
+        }
+        base->setPosition({side / 2.f, side / 2.f});
+        wrapper->addChild(base);
+        auto cache = CCSpriteFrameCache::sharedSpriteFrameCache();
+        if (cache->spriteFrameByName("GJ_searchIcon_001.png")) {
+            auto icon = CCSprite::createWithSpriteFrameName("GJ_searchIcon_001.png");
+            auto sz = icon->getContentSize();
+            if (sz.width > 0 && sz.height > 0)
+                icon->setScale(23.f / std::max(sz.width, sz.height));
+            icon->setPosition({side / 2.f, side / 2.f});
+            wrapper->addChild(icon, 2);
+        } else {
+            auto glass = CCDrawNode::create();
+            ccColor4F black{0.f, 0.f, 0.f, 1.f};
+            ccColor4F white{1.f, 1.f, 1.f, 1.f};
+            ccColor4F clear{0.f, 0.f, 0.f, 0.f};
+            glass->drawCircle({-2.f, 2.f}, 7.f, clear, 3.f, black, 28);
+            glass->drawSegment({3.f, -3.f}, {9.f, -9.f}, 3.f, black);
+            glass->drawCircle({-2.f, 2.f}, 7.f, clear, 1.5f, white, 28);
+            glass->drawSegment({3.f, -3.f}, {9.f, -9.f}, 1.5f, white);
+            glass->setPosition({side / 2.f, side / 2.f});
+            wrapper->addChild(glass, 2);
+        }
+        return wrapper;
+    }
+}
+
+// The game's helper creates both the checkbox and its label with the same
+// sprites, scale, alignment and font as the built-in Advanced Options.
+class $modify(BetterAdvancedOptions, MoreSearchLayer) {
+    bool init() {
+        if (!MoreSearchLayer::init()) return false;
+        auto size = CCDirector::sharedDirector()->getWinSize();
+        auto mode = readMode();
+        auto zero = createToggleButton("0%", menu_selector(BetterAdvancedOptions::onZeroFilter),
+            fresh::zeroChecked(mode), m_buttonMenu, {size.width / 2.f - 170.f, size.height / 2.f - 70.f});
+        auto download = createToggleButton("Not Downloaded", menu_selector(BetterAdvancedOptions::onDownloadFilter),
+            fresh::downloadChecked(mode), m_buttonMenu, {size.width / 2.f - 40.f, size.height / 2.f - 70.f});
+        if (zero) zero->setID("zero-progress-checkbox"_spr);
+        if (download) download->setID("not-downloaded-checkbox"_spr);
+        return true;
+    }
+    void onZeroFilter(CCObject*) {
+        auto mode = readMode();
+        saveMode(fresh::fromChecks(!fresh::zeroChecked(mode), fresh::downloadChecked(mode)));
+    }
+    void onDownloadFilter(CCObject*) {
+        auto mode = readMode();
+        saveMode(fresh::fromChecks(fresh::zeroChecked(mode), !fresh::downloadChecked(mode)));
+    }
+};
+
+class $modify(BetterSearchReset, LevelSearchLayer) {
+    void clearFilters() {
+        LevelSearchLayer::clearFilters();
+        saveMode(fresh::Mode::All);
+    }
+};
+
+namespace {
     class ReplaySearchPopup : public Popup {
         TextInput* m_input = nullptr;
         std::function<void(std::string)> m_apply;
@@ -120,9 +217,6 @@ class $modify(BetterBrowser, LevelBrowserLayer) {
         Ref<CCArray> matches;
         Ref<CCArray> raw;
         fresh::Paging paging;
-        CCMenu* filterMenu = nullptr;
-        ButtonSprite* modeSprite = nullptr;
-        CCMenuItemSpriteExtra* modeButton = nullptr;
         CCMenu* replayMenu = nullptr;
         CCMenuItemSpriteExtra* replayButton = nullptr;
         bool ready = false;
@@ -132,9 +226,9 @@ class $modify(BetterBrowser, LevelBrowserLayer) {
         bool inCallback = false;
         bool silent = false;
         bool localReplay = false;
-        bool nativeReplayQuery = false;
         bool insideVanilla = false;
         bool firstPageWasLocal = false;
+        bool localSearchResults = false;
         int responseTotal = 0;
         Ref<GJSearchObject> pendingPage;
         std::unordered_set<std::string> silentKeys;
@@ -146,30 +240,15 @@ class $modify(BetterBrowser, LevelBrowserLayer) {
 
     bool activeFor(GJSearchObject* search) {
         return (supported(search) && m_fields->mode != fresh::Mode::All) ||
-            (replay(search) && !m_fields->query.empty() && !m_fields->nativeReplayQuery);
+            (replay(search) && !m_fields->query.empty());
     }
     bool active() { return activeFor(m_searchObject); }
     unsigned matchCount() { return m_fields->matches.data() ? m_fields->matches->count() : 0; }
 
     bool init(GJSearchObject* search) {
-        m_fields->mode = fresh::fromInt(Mod::get()->getSavedValue<int>("filter-mode", 0));
+        m_fields->mode = readMode();
         if (!LevelBrowserLayer::init(search)) return false;
         auto size = CCDirector::sharedDirector()->getWinSize();
-        if (supported(m_searchObject)) {
-            auto menu = CCMenu::create();
-            menu->setID("fresh-levels-menu"_spr);
-            menu->setPosition({size.width / 2.f, 15.f});
-            addChild(menu, 50);
-            m_fields->filterMenu = menu;
-            auto sprite = ButtonSprite::create("All Levels", 150, true, "bigFont.fnt", "GJ_button_01.png", 30.f, .65f);
-            sprite->setScale(.62f);
-            m_fields->modeSprite = sprite;
-            auto button = CCMenuItemSpriteExtra::create(sprite, this, menu_selector(BetterBrowser::onCycleFilter));
-            button->setID("fresh-levels-mode"_spr);
-            button->setPosition({0.f, 0.f});
-            menu->addChild(button);
-            m_fields->modeButton = button;
-        }
         if (replay(m_searchObject)) {
             auto menu = CCMenu::create();
             menu->setID("replay-search-menu"_spr);
@@ -182,15 +261,7 @@ class $modify(BetterBrowser, LevelBrowserLayer) {
             }
             menu->setPosition(pos);
             addChild(menu, 50);
-            auto base = ButtonSprite::create("", 46, true, "bigFont.fnt", "GJ_button_01.png", 28.f, .70f);
-            base->setScale(.72f);
-            auto glass = CCDrawNode::create();
-            ccColor4F white{1.f, 1.f, 1.f, 1.f};
-            glass->drawCircle({0.f, 0.f}, 8.f, ccColor4F{0.f, 0.f, 0.f, 0.f}, 1.8f, white, 28);
-            glass->drawSegment({5.f, -5.f}, {11.f, -11.f}, 2.f, white);
-            glass->setPosition({base->getContentSize().width / 2.f - 2.f, base->getContentSize().height / 2.f + 1.f});
-            base->addChild(glass, 5);
-            auto button = CCMenuItemSpriteExtra::create(base, this, menu_selector(BetterBrowser::onReplaySearch));
+            auto button = CCMenuItemSpriteExtra::create(makeReplayIcon(), this, menu_selector(BetterBrowser::onReplaySearch));
             button->setID("replay-search-button"_spr);
             button->setPosition({0.f, 0.f});
             menu->addChild(button);
@@ -207,12 +278,6 @@ class $modify(BetterBrowser, LevelBrowserLayer) {
 
     void syncControls() {
         if (!m_fields->ready) return;
-        if (m_fields->filterMenu) {
-            m_fields->filterMenu->setVisible(supported(m_searchObject));
-            m_fields->modeSprite->setString(fresh::label(m_fields->mode));
-            m_fields->modeButton->updateSprite();
-            m_fields->modeButton->setEnabled(!m_fields->busy && !m_fields->nativePagePending);
-        }
         if (m_fields->replayMenu) {
             m_fields->replayMenu->setVisible(replay(m_searchObject));
             m_fields->replayButton->setEnabled(!m_fields->busy && !m_fields->nativePagePending);
@@ -236,7 +301,7 @@ class $modify(BetterBrowser, LevelBrowserLayer) {
             std::string text;
             if (busy) text = fmt::format("Searching... ({})", p.nextSource + 1);
             else if (m_fields->error) text = "Search failed - retry";
-            else if (m_fields->firstPageWasLocal) text = "Local page - use Find again";
+            else if (m_fields->localSearchResults) text = fmt::format("Saved matches: {}", count);
             else if (p.exhausted && count == 0) text = "No matches";
             else if (!p.full(count) && !p.exhausted) text = "More results: press next";
             else text = fmt::format("Filtered page {}", p.page + 1);
@@ -252,6 +317,7 @@ class $modify(BetterBrowser, LevelBrowserLayer) {
         m_fields->pendingPage = nullptr;
         m_fields->responseTotal = 0;
         m_fields->firstPageWasLocal = false;
+        m_fields->localSearchResults = false;
         m_fields->nativePagePending = false;
         m_fields->paging = {};
         m_fields->matches = CCArray::create();
@@ -268,6 +334,8 @@ class $modify(BetterBrowser, LevelBrowserLayer) {
         resetScan();
         m_fields->base = original->getPageObject(0);
         if (!m_fields->base.data()) { LevelBrowserLayer::loadPage(original.data()); return; }
+        m_fields->base->m_searchMode = original->m_searchMode;
+        m_fields->base->m_searchQuery = original->m_searchQuery;
         m_fields->busy = true;
         requestNext();
     }
@@ -281,10 +349,13 @@ class $modify(BetterBrowser, LevelBrowserLayer) {
         if (replay(search) && m_searchObject &&
             (search->m_searchType != m_searchObject->m_searchType || search->m_searchMode != m_searchObject->m_searchMode)) {
             m_fields->query.clear();
-            m_fields->nativeReplayQuery = false;
             m_fields->localReplay = false;
         }
-        if (activeFor(search)) { start(search); return; }
+        if (activeFor(search)) {
+            if (replay(search) && m_fields->localReplay && m_fields->ready) searchLocalReplay(search);
+            else start(search);
+            return;
+        }
         resetScan();
         m_fields->base = nullptr;
         m_fields->nativePagePending = supported(search) || replay(search);
@@ -303,6 +374,8 @@ class $modify(BetterBrowser, LevelBrowserLayer) {
         if (!m_fields->base.data() || m_fields->exiting || m_fields->requesting) return;
         Ref<GJSearchObject> page = m_fields->base->getPageObject(m_fields->paging.nextSource);
         if (!page.data()) { m_fields->error = true; render(); return; }
+        page->m_searchMode = m_fields->base->m_searchMode;
+        page->m_searchQuery = m_fields->base->m_searchQuery;
         auto key = std::string(page->getKey());
         if (!m_fields->paging.beginKey(key)) {
             m_fields->paging.exhausted = true;
@@ -316,7 +389,7 @@ class $modify(BetterBrowser, LevelBrowserLayer) {
         m_fields->responseTotal = 0;
         m_fields->busy = true;
         auto manager = GameLevelManager::sharedState();
-        if (m_fields->paging.nextSource == 0) {
+        if (m_fields->paging.nextSource == 0 && !(m_fields->ready && replay(m_fields->base.data()))) {
             // Exactly one native load initializes the browser. No subsequent
             // source page is allowed to call this function automatically.
             m_fields->silent = false;
@@ -377,7 +450,7 @@ class $modify(BetterBrowser, LevelBrowserLayer) {
         }
         if (!m_fields->requesting && items) {
             m_fields->nativePagePending = false;
-            if (m_fields->insideVanilla && replay(m_searchObject)) {
+            if (m_fields->insideVanilla && replay(m_searchObject) && items->count() > 0) {
                 auto key = std::string(m_searchObject->getKey());
                 m_fields->localReplay = !GameLevelManager::sharedState()->getStoredOnlineLevels(key.c_str());
             }
@@ -413,7 +486,7 @@ class $modify(BetterBrowser, LevelBrowserLayer) {
             if (!m_fields->inNativeLoad) consume();
         } else if (!m_fields->requesting) {
             m_fields->nativePagePending = false;
-            if (replay(m_searchObject) && !m_fields->insideVanilla) m_fields->localReplay = false;
+            if (replay(m_searchObject) && !m_fields->insideVanilla && key && GameLevelManager::sharedState()->getStoredOnlineLevels(key)) m_fields->localReplay = false;
             syncControls();
         }
     }
@@ -461,7 +534,10 @@ class $modify(BetterBrowser, LevelBrowserLayer) {
                 match = fresh::replayMatches(m_fields->query, level->m_levelName, id, timely);
             } else {
                 auto saved = manager->getSavedLevel(id);
-                match = fresh::matches(m_fields->mode, hasProgress(saved) || hasProgress(level), hasDownload(saved));
+                bool progress = hasProgress(saved) || hasProgress(level) ||
+                    GameStatsManager::sharedState()->hasCompletedOnlineLevel(id);
+                bool downloaded = manager->hasDownloadedLevel(id) || hasDownload(saved) || hasDownload(level);
+                match = fresh::matches(m_fields->mode, progress, downloaded);
             }
             identities.push_back(std::to_string(id) + ":" + std::to_string(timely));
             if (match && m_fields->paging.accept(id, timely)) m_fields->matches->addObject(level);
@@ -480,13 +556,22 @@ class $modify(BetterBrowser, LevelBrowserLayer) {
         }
         m_fields->paging.consumed(static_cast<int>(raw->count()), total);
         if (repeated || m_fields->firstPageWasLocal) m_fields->paging.exhausted = true;
-        if (m_fields->firstPageWasLocal) m_fields->localReplay = true;
+        if (m_fields->firstPageWasLocal) {
+            m_fields->localReplay = true;
+            // Defer until native loadPage has returned; then use all locally
+            // available entries rather than just its first slice.
+        }
         if (!m_fields->inNativeLoad) continueOrRender();
     }
 
     void continueOrRender() {
         if (!m_fields->ready || m_fields->exiting) return;
-        if (!m_fields->error && m_fields->paging.shouldScan(matchCount())) {
+        if (m_fields->firstPageWasLocal && replay(m_fields->base.data())) {
+            auto base = m_fields->base;
+            searchLocalReplay(base.data());
+            return;
+        }
+        if (!m_fields->error && m_fields->paging.shouldScan(matchCount(), replay(m_fields->base.data()) ? fresh::replayBatchLimit : fresh::batchLimit)) {
             m_fields->busy = true;
             // Don't recurse into the engine or flood GD's endpoints. At most
             // one outstanding request; a new batch requires a user action.
@@ -538,13 +623,21 @@ class $modify(BetterBrowser, LevelBrowserLayer) {
     }
     void onSafeMode(CCObject* sender) {
         if (m_fields->busy || m_fields->nativePagePending) return;
+        if (replay(m_searchObject) && !m_fields->query.empty()) {
+            m_fields->query.clear();
+            restoreNavigation();
+            resetScan();
+            m_fields->base = nullptr;
+            m_fields->localReplay = false;
+        }
         LevelBrowserLayer::onSafeMode(sender);
     }
     void onRefresh(CCObject* sender) {
         if (!active() || !m_fields->base.data()) { LevelBrowserLayer::onRefresh(sender); return; }
         if (m_fields->busy) return;
         auto base = m_fields->base;
-        start(base.data());
+        if (m_fields->localSearchResults) searchLocalReplay(base.data());
+        else start(base.data());
     }
     void onBack(CCObject* sender) {
         m_fields->exiting = true;
@@ -554,15 +647,40 @@ class $modify(BetterBrowser, LevelBrowserLayer) {
         LevelBrowserLayer::onBack(sender);
     }
 
-    void onCycleFilter(CCObject*) {
-        if (!supported(m_searchObject) || m_fields->busy || m_fields->nativePagePending) return;
-        Ref<GJSearchObject> search = m_searchObject->getPageObject(0);
-        m_fields->mode = fresh::next(m_fields->mode);
-        Mod::get()->setSavedValue("filter-mode", static_cast<int>(m_fields->mode));
-        // Restore native navigation when disabling the filter.
-        if (m_fields->mode == fresh::Mode::All) restoreNavigation();
-        loadPage(search.data());
-        syncControls();
+    void searchLocalReplay(GJSearchObject* search) {
+        Ref<GJSearchObject> original = search;
+        Ref<CCArray> visible = m_levels;
+        resetScan();
+        m_fields->base = original->getPageObject(0);
+        if (!m_fields->base.data()) return;
+        m_fields->base->m_searchMode = original->m_searchMode;
+        m_fields->localSearchResults = true;
+        int category = replayCategory(original->m_searchType);
+        std::vector<GJGameLevel*> found;
+        auto add = [&](GJGameLevel* level, bool visibleEntry) {
+            if (!level || level->m_levelID.value() <= 0) return;
+            int timed = replayID(level);
+            if (!visibleEntry && fresh::timedCategory(timed) != category) return;
+            int id = level->m_levelID.value();
+            if (fresh::replayMatches(m_fields->query, level->m_levelName, id, timed) &&
+                m_fields->paging.accept(id, timed)) found.push_back(level);
+        };
+        // Search the entire local timed-level dictionary, not only the visible
+        // ten results. Do not edit entries or call any unlock/download API.
+        if (visible.data()) for (unsigned i = 0; i < visible->count(); ++i)
+            add(typeinfo_cast<GJGameLevel*>(visible->objectAtIndex(i)), true);
+        if (auto dict = GameLevelManager::sharedState()->m_dailyLevels) {
+            CCDictElement* entry = nullptr;
+            CCDICT_FOREACH(dict, entry) {
+                add(typeinfo_cast<GJGameLevel*>(entry->getObject()), false);
+            }
+        }
+        std::stable_sort(found.begin(), found.end(), [](GJGameLevel* a, GJGameLevel* b) {
+            return replayID(a) > replayID(b);
+        });
+        for (auto level : found) m_fields->matches->addObject(level);
+        m_fields->paging.exhausted = true;
+        render();
     }
     void restoreNavigation() {
         if (m_pageBtn) { m_pageBtn->setVisible(true); m_pageBtn->setEnabled(true); }
@@ -577,15 +695,20 @@ class $modify(BetterBrowser, LevelBrowserLayer) {
         if (auto popup = ReplaySearchPopup::create(m_fields->query, [this, keep](std::string query) {
             if (!replay(m_searchObject) || m_fields->busy || m_fields->exiting) return;
             Ref<GJSearchObject> search = m_searchObject->getPageObject(0);
+            if (!search.data()) return;
+            search->m_searchMode = m_searchObject->m_searchMode;
             m_fields->query = fresh::normalize(query);
-            // For locally generated archive tabs, ask the native browser to
-            // search its own entries once; never simulate paging them.
-            if (m_fields->localReplay || m_fields->nativeReplayQuery) {
-                m_fields->nativeReplayQuery = !m_fields->query.empty();
-                search->m_searchQuery = m_fields->query;
+            if (m_fields->query.empty()) {
                 restoreNavigation();
-            } else if (m_fields->query.empty()) restoreNavigation();
-            loadPage(search.data());
+                loadPage(search.data());
+            } else if (m_fields->localReplay || m_fields->localSearchResults) {
+                searchLocalReplay(search.data());
+            } else {
+                // Always keep the original archive search query and mode.
+                // Do not pass a name to a native archive endpoint that may
+                // ignore it; match actual returned replay entries locally.
+                start(search.data());
+            }
         })) popup->show();
     }
 };
