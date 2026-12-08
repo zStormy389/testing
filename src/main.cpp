@@ -10,6 +10,8 @@
 #include <Geode/ui/Popup.hpp>
 #include <Geode/ui/TextInput.hpp>
 #include <functional>
+#include <vector>
+#include <Geode/cocos/draw_nodes/CCDrawNode.h>
 
 using namespace geode::prelude;
 
@@ -78,10 +80,6 @@ namespace {
             m_input->setString(query);
             m_input->setPosition({142.5f, 91.f});
             m_mainLayer->addChild(m_input);
-            auto hint = CCLabelBMFont::create("Use # for replay number", "goldFont.fnt");
-            hint->setScale(.48f);
-            hint->setPosition({142.5f, 63.f});
-            m_mainLayer->addChild(hint);
             auto actions = CCMenu::create();
             actions->setPosition({0.f, 0.f});
             m_mainLayer->addChild(actions, 100);
@@ -132,6 +130,14 @@ class $modify(BetterBrowser, LevelBrowserLayer) {
         bool requesting = false;
         bool inNativeLoad = false;
         bool inCallback = false;
+        bool silent = false;
+        bool localReplay = false;
+        bool nativeReplayQuery = false;
+        bool insideVanilla = false;
+        bool firstPageWasLocal = false;
+        int responseTotal = 0;
+        Ref<GJSearchObject> pendingPage;
+        std::unordered_set<std::string> silentKeys;
         bool error = false;
         bool exiting = false;
         bool nativePagePending = false;
@@ -140,7 +146,7 @@ class $modify(BetterBrowser, LevelBrowserLayer) {
 
     bool activeFor(GJSearchObject* search) {
         return (supported(search) && m_fields->mode != fresh::Mode::All) ||
-            (replay(search) && !m_fields->query.empty());
+            (replay(search) && !m_fields->query.empty() && !m_fields->nativeReplayQuery);
     }
     bool active() { return activeFor(m_searchObject); }
     unsigned matchCount() { return m_fields->matches.data() ? m_fields->matches->count() : 0; }
@@ -176,15 +182,15 @@ class $modify(BetterBrowser, LevelBrowserLayer) {
             }
             menu->setPosition(pos);
             addChild(menu, 50);
-            auto sprite = CCSprite::createWithSpriteFrameName("GJ_findBtn_001.png");
-            CCNode* icon = sprite;
-            if (sprite) sprite->setScale(.8f);
-            else {
-                auto fallback = ButtonSprite::create("Find", 45, true, "bigFont.fnt", "GJ_button_01.png", 25.f, .55f);
-                fallback->setScale(.72f);
-                icon = fallback;
-            }
-            auto button = CCMenuItemSpriteExtra::create(icon, this, menu_selector(BetterBrowser::onReplaySearch));
+            auto base = ButtonSprite::create("", 46, true, "bigFont.fnt", "GJ_button_01.png", 28.f, .70f);
+            base->setScale(.72f);
+            auto glass = CCDrawNode::create();
+            ccColor4F white{1.f, 1.f, 1.f, 1.f};
+            glass->drawCircle({0.f, 0.f}, 8.f, 0.f, 28, false, 1.f, 1.f, white);
+            glass->drawSegment({5.f, -5.f}, {11.f, -11.f}, 2.f, white);
+            glass->setPosition({base->getContentSize().width / 2.f - 2.f, base->getContentSize().height / 2.f + 1.f});
+            base->addChild(glass, 5);
+            auto button = CCMenuItemSpriteExtra::create(base, this, menu_selector(BetterBrowser::onReplaySearch));
             button->setID("replay-search-button"_spr);
             button->setPosition({0.f, 0.f});
             menu->addChild(button);
@@ -230,6 +236,7 @@ class $modify(BetterBrowser, LevelBrowserLayer) {
             std::string text;
             if (busy) text = fmt::format("Searching... ({})", p.nextSource + 1);
             else if (m_fields->error) text = "Search failed - retry";
+            else if (m_fields->firstPageWasLocal) text = "Local page - use Find again";
             else if (p.exhausted && count == 0) text = "No matches";
             else if (!p.full(count) && !p.exhausted) text = "More results: press next";
             else text = fmt::format("Filtered page {}", p.page + 1);
@@ -240,6 +247,11 @@ class $modify(BetterBrowser, LevelBrowserLayer) {
     void resetScan() {
         unschedule(schedule_selector(BetterBrowser::advance));
         unschedule(schedule_selector(BetterBrowser::requestTimeout));
+        unschedule(schedule_selector(BetterBrowser::finishSilent));
+        m_fields->silent = false;
+        m_fields->pendingPage = nullptr;
+        m_fields->responseTotal = 0;
+        m_fields->firstPageWasLocal = false;
         m_fields->nativePagePending = false;
         m_fields->paging = {};
         m_fields->matches = CCArray::create();
@@ -260,35 +272,80 @@ class $modify(BetterBrowser, LevelBrowserLayer) {
         requestNext();
     }
 
-    // Any native change of search/folder/replay mode starts a fresh scan.
+    // Only an explicit native navigation/filter change loads the visible browser.
     void loadPage(GJSearchObject* search) {
         if (m_fields->exiting || !search) { LevelBrowserLayer::loadPage(search); return; }
-        if (m_fields->inNativeLoad) { LevelBrowserLayer::loadPage(search); return; }
+        if (m_fields->inNativeLoad || m_fields->insideVanilla) { LevelBrowserLayer::loadPage(search); return; }
+        // An in-flight scan must finish before a second request can start.
+        if (m_fields->busy && m_fields->requesting) return;
+        if (replay(search) && m_searchObject &&
+            (search->m_searchType != m_searchObject->m_searchType || search->m_searchMode != m_searchObject->m_searchMode)) {
+            m_fields->query.clear();
+            m_fields->nativeReplayQuery = false;
+            m_fields->localReplay = false;
+        }
         if (activeFor(search)) { start(search); return; }
         resetScan();
         m_fields->base = nullptr;
         m_fields->nativePagePending = supported(search) || replay(search);
+        m_fields->silentKeys.erase(std::string(search->getKey()));
+        m_fields->insideVanilla = true;
         LevelBrowserLayer::loadPage(search);
+        m_fields->insideVanilla = false;
         syncControls();
     }
 
+    static int parseTotal(std::string_view info) {
+        return fresh::parseTotal(info);
+    }
+
     void requestNext() {
-        if (!m_fields->base.data() || m_fields->exiting) return;
-        auto page = m_fields->base->getPageObject(m_fields->paging.nextSource);
-        if (!page) { m_fields->error = true; render(); return; }
+        if (!m_fields->base.data() || m_fields->exiting || m_fields->requesting) return;
+        Ref<GJSearchObject> page = m_fields->base->getPageObject(m_fields->paging.nextSource);
+        if (!page.data()) { m_fields->error = true; render(); return; }
+        auto key = std::string(page->getKey());
+        if (!m_fields->paging.beginKey(key)) {
+            m_fields->paging.exhausted = true;
+            render();
+            return;
+        }
         m_fields->raw = nullptr;
+        m_fields->pendingPage = page;
         m_fields->requesting = true;
-        m_fields->requestKey = page->getKey();
+        m_fields->requestKey = key;
+        m_fields->responseTotal = 0;
         m_fields->busy = true;
-        m_fields->inNativeLoad = true;
-        LevelBrowserLayer::loadPage(page);
-        m_fields->inNativeLoad = false;
-        // A cached or local page may call setup synchronously, whereas online
-        // requests finish through the native LevelManagerDelegate callbacks.
-        if (m_fields->requesting && m_fields->raw.data()) consume();
-        else if (!m_fields->requesting) continueOrRender();
-        else {
-            // A slow request gets a status message; do not overlap it with retries.
+        auto manager = GameLevelManager::sharedState();
+        if (m_fields->paging.nextSource == 0) {
+            // Exactly one native load initializes the browser. No subsequent
+            // source page is allowed to call this function automatically.
+            m_fields->silent = false;
+            m_fields->silentKeys.erase(key);
+            m_fields->inNativeLoad = true;
+            LevelBrowserLayer::loadPage(page.data());
+            m_fields->inNativeLoad = false;
+            if (m_fields->requesting && m_fields->raw.data()) consume();
+            else if (!m_fields->requesting) continueOrRender();
+        } else {
+            // Reuse GD's native search object and cache, but do not call
+            // LevelBrowserLayer::loadPage or replace the current search object.
+            m_fields->silent = true;
+            m_fields->silentKeys.insert(key);
+            if (auto cached = manager->getStoredOnlineLevels(key.c_str())) {
+                m_fields->raw = cached;
+                finishSilent(0.f);
+                return;
+            }
+            if (manager->m_levelManagerDelegate && manager->m_levelManagerDelegate != static_cast<LevelManagerDelegate*>(this)) {
+                failScan();
+                return;
+            }
+            manager->m_levelManagerDelegate = static_cast<LevelManagerDelegate*>(this);
+            // If GD already has this exact key in flight, wait for its result.
+            if (!manager->isDLActive(key.c_str())) manager->getOnlineLevels(page.data());
+        }
+        if (m_fields->requesting) {
+            unschedule(schedule_selector(BetterBrowser::requestTimeout));
             scheduleOnce(schedule_selector(BetterBrowser::requestTimeout), 25.f);
             syncControls();
         }
@@ -296,21 +353,58 @@ class $modify(BetterBrowser, LevelBrowserLayer) {
 
     void requestTimeout(float) {
         if (!m_fields->requesting || m_fields->exiting) return;
-        if (m_countText) m_countText->setString("Slow response - back to cancel");
+        if (m_fields->silent) failScan();
+        else if (m_countText) m_countText->setString("Slow response - back to cancel");
+    }
+
+    void failScan() {
+        unschedule(schedule_selector(BetterBrowser::requestTimeout));
+        unschedule(schedule_selector(BetterBrowser::finishSilent));
+        m_fields->requesting = false;
+        m_fields->pendingPage = nullptr;
+        m_fields->raw = nullptr;
+        m_fields->paging.cancelKey(m_fields->requestKey);
+        m_fields->error = true;
+        if (!m_fields->inNativeLoad) render();
     }
 
     void setupLevelBrowser(CCArray* items) {
-        if (m_fields->requesting && items && (m_fields->inNativeLoad || m_fields->inCallback) && (items->count() > 0 || m_fields->inCallback || (replay(m_searchObject) && m_itemCount == 0))) {
-            // Native arrays are retained, never edited. This hook may also be
-            // invoked to clear a loading list, so ignore an empty placeholder.
+        if (m_fields->requesting && !m_fields->silent && items && (m_fields->inNativeLoad || m_fields->inCallback) && (items->count() > 0 || m_fields->inCallback || (replay(m_searchObject) && m_itemCount == 0))) {
             m_fields->raw = items;
+            if (replay(m_searchObject) && m_fields->inNativeLoad &&
+                !GameLevelManager::sharedState()->getStoredOnlineLevels(m_fields->requestKey.c_str()))
+                m_fields->firstPageWasLocal = true;
         }
-        if (!m_fields->requesting && items) m_fields->nativePagePending = false;
+        if (!m_fields->requesting && items) {
+            m_fields->nativePagePending = false;
+            if (m_fields->insideVanilla && replay(m_searchObject)) {
+                auto key = std::string(m_searchObject->getKey());
+                m_fields->localReplay = !GameLevelManager::sharedState()->getStoredOnlineLevels(key.c_str());
+            }
+        }
         LevelBrowserLayer::setupLevelBrowser(items);
     }
 
+    void setupPageInfo(std::string info, char const* key) {
+        if (key && m_fields->silentKeys.contains(key)) {
+            if (m_fields->requesting && m_fields->silent && m_fields->requestKey == key)
+                m_fields->responseTotal = parseTotal(info);
+            return; // never touch the visible page for a background result
+        }
+        LevelBrowserLayer::setupPageInfo(info, key);
+    }
+
     void loadLevelsFinished(CCArray* levels, char const* key, int type) {
-        bool ours = !m_fields->exiting && m_fields->requesting && key && m_fields->requestKey == key;
+        if (key && m_fields->silentKeys.contains(key)) {
+            if (!m_fields->exiting && m_fields->requesting && m_fields->silent && m_fields->requestKey == key) {
+                m_fields->raw = levels ? levels : CCArray::create();
+                // Allow GD's page-info/cache callback to finish first.
+                unschedule(schedule_selector(BetterBrowser::finishSilent));
+                scheduleOnce(schedule_selector(BetterBrowser::finishSilent), 0.f);
+            }
+            return; // do not forward to the visible browser
+        }
+        bool ours = !m_fields->exiting && m_fields->requesting && !m_fields->silent && key && m_fields->requestKey == key;
         m_fields->inCallback = ours;
         LevelBrowserLayer::loadLevelsFinished(levels, key, type);
         m_fields->inCallback = false;
@@ -319,22 +413,32 @@ class $modify(BetterBrowser, LevelBrowserLayer) {
             if (!m_fields->inNativeLoad) consume();
         } else if (!m_fields->requesting) {
             m_fields->nativePagePending = false;
+            if (replay(m_searchObject) && !m_fields->insideVanilla) m_fields->localReplay = false;
             syncControls();
         }
     }
 
     void loadLevelsFailed(char const* key, int type) {
+        if (key && m_fields->silentKeys.contains(key)) {
+            if (!m_fields->exiting && m_fields->requesting && m_fields->silent && m_fields->requestKey == key) failScan();
+            return;
+        }
         bool ours = !m_fields->exiting && m_fields->requesting && key && m_fields->requestKey == key;
         LevelBrowserLayer::loadLevelsFailed(key, type);
-        if (ours) {
-            unschedule(schedule_selector(BetterBrowser::requestTimeout));
-            m_fields->requesting = false;
-            m_fields->error = true;
-            if (!m_fields->inNativeLoad) render();
-        } else if (!m_fields->requesting) {
+        if (ours) failScan();
+        else if (!m_fields->requesting) {
             m_fields->nativePagePending = false;
             syncControls();
         }
+    }
+
+    void finishSilent(float) {
+        if (!m_fields->requesting || !m_fields->silent || !m_fields->raw.data() || m_fields->exiting) return;
+        if (m_fields->responseTotal <= 0) {
+            if (auto info = GameLevelManager::sharedState()->getPageInfo(m_fields->requestKey.c_str()))
+                m_fields->responseTotal = parseTotal(info);
+        }
+        consume();
     }
 
     void consume() {
@@ -342,8 +446,10 @@ class $modify(BetterBrowser, LevelBrowserLayer) {
         if (!raw.data() || !m_fields->requesting) return;
         unschedule(schedule_selector(BetterBrowser::requestTimeout));
         m_fields->requesting = false;
+        m_fields->pendingPage = nullptr;
         m_fields->raw = nullptr;
         auto manager = GameLevelManager::sharedState();
+        std::vector<std::string> identities;
         for (unsigned i = 0; i < raw->count(); ++i) {
             auto level = typeinfo_cast<GJGameLevel*>(raw->objectAtIndex(i));
             if (!level || level->m_levelID.value() <= 0) continue;
@@ -357,9 +463,24 @@ class $modify(BetterBrowser, LevelBrowserLayer) {
                 auto saved = manager->getSavedLevel(id);
                 match = fresh::matches(m_fields->mode, hasProgress(saved) || hasProgress(level), hasDownload(saved));
             }
+            identities.push_back(std::to_string(id) + ":" + std::to_string(timely));
             if (match && m_fields->paging.accept(id, timely)) m_fields->matches->addObject(level);
         }
-        m_fields->paging.consumed(static_cast<int>(raw->count()), m_itemCount);
+        // If the server returns the same page under a different key, stop.
+        std::sort(identities.begin(), identities.end());
+        std::string signature;
+        for (auto const& identity : identities) signature += identity + ";";
+        bool repeated = !m_fields->paging.acceptPage(signature);
+        int total = m_fields->silent ? m_fields->responseTotal : m_itemCount;
+        if (!m_fields->silent) {
+            if (auto info = manager->getPageInfo(m_fields->requestKey.c_str())) {
+                auto cachedTotal = parseTotal(info);
+                if (cachedTotal > 0) total = cachedTotal;
+            }
+        }
+        m_fields->paging.consumed(static_cast<int>(raw->count()), total);
+        if (repeated || m_fields->firstPageWasLocal) m_fields->paging.exhausted = true;
+        if (m_fields->firstPageWasLocal) m_fields->localReplay = true;
         if (!m_fields->inNativeLoad) continueOrRender();
     }
 
@@ -370,7 +491,7 @@ class $modify(BetterBrowser, LevelBrowserLayer) {
             // Don't recurse into the engine or flood GD's endpoints. At most
             // one outstanding request; a new batch requires a user action.
             unschedule(schedule_selector(BetterBrowser::advance));
-            scheduleOnce(schedule_selector(BetterBrowser::advance), .65f);
+            scheduleOnce(schedule_selector(BetterBrowser::advance), 1.0f);
             syncControls();
         } else render();
     }
@@ -384,6 +505,7 @@ class $modify(BetterBrowser, LevelBrowserLayer) {
         m_fields->busy = false;
         auto& p = m_fields->paging;
         auto count = matchCount();
+        if (p.exhausted && p.page > 0 && p.start() >= count) --p.page;
         auto page = CCArray::create();
         for (auto i = p.start(); i < std::min<std::size_t>(p.end(), count); ++i)
             page->addObject(m_fields->matches->objectAtIndex(static_cast<unsigned>(i)));
@@ -414,6 +536,10 @@ class $modify(BetterBrowser, LevelBrowserLayer) {
     void onGoToLastPage(CCObject* sender) {
         if (!active()) LevelBrowserLayer::onGoToLastPage(sender);
     }
+    void onSafeMode(CCObject* sender) {
+        if (m_fields->busy || m_fields->nativePagePending) return;
+        LevelBrowserLayer::onSafeMode(sender);
+    }
     void onRefresh(CCObject* sender) {
         if (!active() || !m_fields->base.data()) { LevelBrowserLayer::onRefresh(sender); return; }
         if (m_fields->busy) return;
@@ -424,6 +550,7 @@ class $modify(BetterBrowser, LevelBrowserLayer) {
         m_fields->exiting = true;
         unschedule(schedule_selector(BetterBrowser::advance));
         unschedule(schedule_selector(BetterBrowser::requestTimeout));
+        unschedule(schedule_selector(BetterBrowser::finishSilent));
         LevelBrowserLayer::onBack(sender);
     }
 
@@ -451,7 +578,13 @@ class $modify(BetterBrowser, LevelBrowserLayer) {
             if (!replay(m_searchObject) || m_fields->busy || m_fields->exiting) return;
             Ref<GJSearchObject> search = m_searchObject->getPageObject(0);
             m_fields->query = fresh::normalize(query);
-            if (m_fields->query.empty()) restoreNavigation();
+            // For locally generated archive tabs, ask the native browser to
+            // search its own entries once; never simulate paging them.
+            if (m_fields->localReplay || m_fields->nativeReplayQuery) {
+                m_fields->nativeReplayQuery = !m_fields->query.empty();
+                search->m_searchQuery = m_fields->query;
+                restoreNavigation();
+            } else if (m_fields->query.empty()) restoreNavigation();
             loadPage(search.data());
         })) popup->show();
     }

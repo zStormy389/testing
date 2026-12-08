@@ -1,5 +1,6 @@
 #pragma once
 #include <algorithm>
+#include <charconv>
 #include <cctype>
 #include <cstddef>
 #include <string>
@@ -8,7 +9,13 @@
 
 namespace fresh {
     inline constexpr int pageSize = 10;
-    inline constexpr int batchLimit = 12;
+    inline constexpr int batchLimit = 6;
+    inline int parseTotal(std::string_view info) {
+        if (info.empty()) return 0;
+        int total = 0;
+        auto result = std::from_chars(info.data(), info.data() + info.size(), total);
+        return result.ec == std::errc{} && total > 0 ? total : 0;
+    }
     inline std::string normalize(std::string_view s) {
         std::string result;
         for (unsigned char ch : s) result += static_cast<char>(std::tolower(ch));
@@ -34,6 +41,11 @@ namespace fresh {
         int batch = 0;
         bool exhausted = false;
         std::unordered_set<std::string> seen;
+        std::unordered_set<std::string> sourceKeys;
+        std::unordered_set<std::string> sourcePages;
+        bool beginKey(std::string const& key) { return !key.empty() && sourceKeys.insert(key).second; }
+        void cancelKey(std::string const& key) { sourceKeys.erase(key); }
+        bool acceptPage(std::string const& signature) { return sourcePages.insert(signature).second; }
         std::size_t start() const { return static_cast<std::size_t>(page) * pageSize; }
         std::size_t end() const { return start() + pageSize; }
         bool full(std::size_t count) const { return count >= end(); }
