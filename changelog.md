@@ -1,3 +1,12 @@
+# v0.3.0
+
+- Moved 0% and Not Downloaded into Advanced Options as two independent native checkboxes; removed the green cycling button. Both checked means both conditions must match. Clear Filters resets both. The old OR mode resets to no filter.
+- Improved progress matching with the existing online completion record, and download matching with GD's native download record as well as saved level data.
+- Changed the replay search button to an equal-width-and-height rounded button with the native search icon when available.
+- Local replay search now reads saved timed-level entries in the selected Daily, Weekly or Event category and displays matches directly, instead of submitting a native query that may be ignored. Local search is limited to saved entries and may differ from the native history subfilter.
+- Server-backed replay searches use the original archive search object and collect results without intermediate visible reloads. A batch checks at most 12 pages, with Next continuing if needed.
+- Preserved the existing mod ID, branding, Discord link and earlier changelog. No intentional changes to stats, levels, progress or unlocks.
+
 # v0.2.2
 
 - Replaced the replay-search sidebar button with a rounded icon button and a built-in magnifying-glass symbol, avoiding the missing-texture square.

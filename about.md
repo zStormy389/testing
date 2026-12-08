@@ -1,9 +1,9 @@
 # Better Filters
 
-Find something new to play! Filter online results by no recorded progress, no downloaded level data, either condition, or both. Extra server pages are collected without repeatedly loading the visible list.
+Find something new to play! Open Advanced Options and check 0%, Not Downloaded, or both to narrow your online search. Extra server pages are collected without repeatedly reloading the visible list.
 
-Use Find in Daily, Weekly and Event replay browsers to search available entries. Server-backed searches match names, IDs and replay numbers; locally generated tabs use the game's native query when detected.
+Search saved Daily, Weekly and Event replay entries by name or ID with the square search button. Server-backed archives are searched in bounded batches.
 
 This mod IS vibecoded!
 
-Better Filters is a browsing utility. It does not intentionally change level data, progress, statistics, account data, or replay unlocks.
+Better Filters is a browsing utility. It does not intentionally change level data, progress, statistics, account data or replay unlocks.
